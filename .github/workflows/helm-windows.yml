@@ -3,6 +3,11 @@ name: Helm Windows installer
 # Manual-only: builds the unsigned Helm NSIS installer for Windows x64 from
 # the branch this workflow is dispatched on, and uploads it as a run artifact.
 # Nothing is signed, published, or released.
+#
+# The build mirrors upstream's release flow: the JS bundle is built with the
+# bundle-only task first, then the artifact script packages with --skip-build.
+# Letting the artifact script run the full build instead inflates the staged
+# payload past the script's own 80-file Windows payload budget.
 
 on:
   workflow_dispatch:
@@ -37,14 +42,49 @@ jobs:
         with:
           install-args: --filter=@t3tools/desktop... --filter=t3... --filter=@t3tools/scripts...
 
+      # Bundle-only build, same as upstream's release pipeline: produces
+      # apps/server/dist and apps/desktop/dist-electron without compiling the
+      # per-platform helper sidecars the packaging stage builds itself.
+      - name: Build JS bundle
+        shell: bash
+        run: vp run build:desktop:bundle
+
       # No --signed and no signing secrets: the installer is unsigned.
       # No Clerk/relay environment: this build carries no T3 Connect config.
       # No --wsl-runtime: the embedded Linux CLI archive for the WSL backend
       # is not bundled in this build.
+      # --keep-stage keeps the staged payload around so the diagnostics step
+      # below can list it when packaging validation fails.
       - name: Build desktop artifact
         shell: bash
         run: |
-          vp run dist:desktop:artifact --platform win --target nsis --arch x64 --build-version 0.1.13 --verbose
+          vp run dist:desktop:artifact --platform win --target nsis --arch x64 --build-version 0.1.13 --skip-build --verbose --keep-stage
+
+      # On failure, print exactly which files the staged Windows payload
+      # contains, grouped by area, so a payload-budget failure is diagnosable
+      # from the run log alone.
+      - name: Dump staged payload on failure
+        if: failure()
+        shell: bash
+        run: |
+          stage="$(ls -dt "$TEMP"/t3code-desktop-win-stage-* 2>/dev/null | head -n 1 || true)"
+          if [[ -z "${stage:-}" ]]; then
+            echo "No stage directory found under $TEMP"
+            exit 0
+          fi
+          echo "Stage: $stage"
+          unpacked="$(find "$stage/app/dist" -maxdepth 1 -type d -name '*-unpacked' 2>/dev/null | head -n 1 || true)"
+          if [[ -z "${unpacked:-}" ]]; then
+            echo "No *-unpacked directory under $stage/app/dist"
+            find "$stage/app/dist" -maxdepth 2 2>/dev/null | head -n 50
+            exit 0
+          fi
+          echo "Payload dir: $unpacked"
+          echo "Total files: $(find "$unpacked" -type f | wc -l)"
+          echo "--- File counts by area ---"
+          (cd "$unpacked" && find . -type f | sed 's|^\./||' | awk -F/ '{print (NF > 1 ? $1"/"$2 : $1)}' | sort | uniq -c | sort -rn)
+          echo "--- Full file list ---"
+          (cd "$unpacked" && find . -type f | sed 's|^\./||' | sort)
 
       - name: Upload installer
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
