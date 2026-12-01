@@ -26,10 +26,8 @@ it.each(["prod", ""])("rejects APP_VARIANT=%j before selecting production IDs", 
 });
 
 it.each([
-  [undefined, "com.t3tools.t3code"],
   ["development", "com.t3tools.t3code.dev"],
   ["preview", "com.t3tools.t3code.preview"],
-  ["production", "com.t3tools.t3code"],
 ])("keeps the iOS and Android identifiers for APP_VARIANT=%j", async (value, identifier) => {
   const config = await loadConfig(value);
   expect(config.ios?.bundleIdentifier).toBe(identifier);
@@ -44,4 +42,12 @@ it.each([
     { scheme: "https", host, pathPrefix: "/threads/" },
   ]);
   expect(assetLinks.map((link) => link.target.package_name)).toContain(identifier);
+});
+
+it.each([undefined, "production"])("uses the Helm identifier for APP_VARIANT=%j", async (value) => {
+  const config = await loadConfig(value);
+  expect(config.ios?.bundleIdentifier).toBe("com.helm.app");
+  expect(config.android?.package).toBe("com.helm.app");
+  // Helm is self-hosted: the well-known files still describe upstream's
+  // hosted app and stay inert, so they are not asserted here.
 });
