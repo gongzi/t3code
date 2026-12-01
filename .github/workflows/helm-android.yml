@@ -1,0 +1,109 @@
+name: Helm Android APK
+
+# Manual-only: builds the Helm Android APK (arm64) from the branch this
+# workflow is dispatched on and uploads it as a run artifact. The APK is
+# signed with Helm's fixed key (the HELM_ANDROID_KEYSTORE_B64 secret, using
+# the standard Android debug-key credentials the Expo template expects), so
+# later builds install over earlier ones. Nothing is published or released.
+# No relay or Clerk configuration is set, so the app ships with crash
+# reporting compiled out and T3 Connect disabled.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-android:
+    name: Build Helm for Android (arm64)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    env:
+      # SHA-256 of the Helm signing certificate; the build fails if the
+      # produced APK is signed with anything else.
+      EXPECTED_CERT_SHA256: "a13b52895f55bb5ada80a93a5d972e74fb7bf27e9f54f153ff0c4535cd77bdab"
+    steps:
+      # Same manual checkout the upstream release workflow uses: the
+      # actions/checkout credential cleanup fails on this repository's
+      # orphaned gitlinks in the vendored .repos tree, which is excluded.
+      - name: Checkout
+        shell: bash
+        env:
+          CHECKOUT_REF: ${{ github.ref }}
+          GIT_TERMINAL_PROMPT: "0"
+        run: |
+          set -euo pipefail
+          git init .
+          git remote add origin "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git"
+          git fetch --no-tags --depth=1 origin "$CHECKOUT_REF"
+          git sparse-checkout set --no-cone '/*' '!/.repos/'
+          git -c checkout.workers=0 checkout --detach FETCH_HEAD
+
+      - name: Setup dependencies
+        uses: ./.github/actions/setup-ci-deps
+        with:
+          install-args: --filter=@t3tools/mobile... --filter=@t3tools/scripts...
+
+      - name: Setup Java
+        uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5.7.0
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Prebuild Android project
+        shell: bash
+        working-directory: apps/mobile
+        env:
+          EXPO_NO_GIT_STATUS: "1"
+          APP_VARIANT: production
+        run: ./node_modules/.bin/expo prebuild --clean --platform android
+
+      # The Expo template signs release builds with the debug keystore at
+      # android/app/debug.keystore (alias androiddebugkey, password android).
+      # Replacing it with Helm's fixed keystore before Gradle runs makes
+      # every CI build carry the same signature.
+      - name: Install Helm signing key
+        shell: bash
+        env:
+          HELM_ANDROID_KEYSTORE_B64: ${{ secrets.HELM_ANDROID_KEYSTORE_B64 }}
+        run: |
+          set -euo pipefail
+          if [ -z "$HELM_ANDROID_KEYSTORE_B64" ]; then
+            echo "::error::HELM_ANDROID_KEYSTORE_B64 secret is not set."
+            exit 1
+          fi
+          printf '%s' "$HELM_ANDROID_KEYSTORE_B64" | base64 -d > apps/mobile/android/app/debug.keystore
+
+      - name: Build release APK
+        shell: bash
+        working-directory: apps/mobile/android
+        run: |
+          set -euo pipefail
+          # Give each run a higher versionCode so installs count as upgrades.
+          sed -i -E "0,/versionCode [0-9]+/s//versionCode ${{ github.run_number }}/" app/build.gradle
+          ./gradlew assembleRelease --no-daemon -PreactNativeArchitectures=arm64-v8a
+
+      - name: Verify APK signature
+        shell: bash
+        run: |
+          set -euo pipefail
+          apk="$(ls apps/mobile/android/app/build/outputs/apk/release/*.apk | head -n 1)"
+          echo "APK: $apk"
+          apksigner="$(ls -d "$ANDROID_HOME"/build-tools/*/apksigner | sort -V | tail -n 1)"
+          "$apksigner" verify --print-certs "$apk" | tee "$RUNNER_TEMP/certs.txt"
+          digest="$(grep -i 'SHA-256 digest' "$RUNNER_TEMP/certs.txt" | sed 's/.*: //' | tr -d ' :' | tr 'A-F' 'a-f')"
+          expected="$(printf '%s' "$EXPECTED_CERT_SHA256" | tr -d ' :' | tr 'A-F' 'a-f')"
+          if [ "$digest" != "$expected" ]; then
+            echo "::error::APK signing certificate $digest does not match the Helm key $expected."
+            exit 1
+          fi
+          echo "Signature matches the Helm key."
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: helm-android-apk
+          path: apps/mobile/android/app/build/outputs/apk/release/*.apk
+          if-no-files-found: error
+          retention-days: 14
