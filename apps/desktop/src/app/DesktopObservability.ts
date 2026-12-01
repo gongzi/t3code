@@ -368,7 +368,7 @@ const resolveOtlpEndpoints = Effect.gen(function* () {
     headers: Option.getOrUndefined(environment.otlpHeaders),
     exportIntervalMs: environment.otlpExportIntervalMs,
   };
-  return {
+  const resolved = {
     traces: OtelEnvironment.resolveSignalEndpoint(
       otel,
       "traces",
@@ -390,6 +390,23 @@ const resolveOtlpEndpoints = Effect.gen(function* () {
     warnings: otel.warnings,
     resourceAttributes: otel.resourceAttributes,
   };
+  // Helm: the desktop shell never exports traces, metrics, or logs. Endpoints
+  // are still resolved above so warnings and resource attributes behave as
+  // upstream, but every signal is dropped before any exporter is built.
+  const dropped: {
+    readonly traces: OtelEnvironment.SignalEndpoint | undefined;
+    readonly metrics: OtelEnvironment.SignalEndpoint | undefined;
+    readonly logs: OtelEnvironment.SignalEndpoint | undefined;
+    readonly warnings: ReadonlyArray<string>;
+    readonly resourceAttributes: Readonly<Record<string, string>>;
+  } = {
+    traces: undefined,
+    metrics: undefined,
+    logs: undefined,
+    warnings: resolved.warnings,
+    resourceAttributes: resolved.resourceAttributes,
+  };
+  return dropped;
 });
 
 const writeDevelopmentConsoleOutput = (

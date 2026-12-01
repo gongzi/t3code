@@ -5,6 +5,12 @@ for (const stream of [process.stdout, process.stderr]) {
   stream.on("error", handleStdioError);
 }
 
+// Helm: this build never takes updates from the upstream feed. Force the
+// documented kill switch on before any service reads the desktop config, so
+// no inherited environment can re-enable automatic updates. New versions
+// arrive by rebasing the fork onto a new stable tag.
+process.env.T3CODE_DISABLE_AUTO_UPDATE = "true";
+
 import * as NodeHttpClient from "@effect/platform-node/NodeHttpClient";
 import * as NodeRuntime from "@effect/platform-node/NodeRuntime";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";

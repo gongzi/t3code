@@ -41,7 +41,11 @@ export const decodeConfirmedOrigin = Schema.decodeUnknownOption(
 );
 
 export function isAgentActivityPublishingEnabledValue(value: string | null): boolean {
-  return value === "true";
+  // Helm: agent activity is never published to the relay, whatever the stored
+  // setting says. This one gate feeds both the publisher (AgentAwarenessRelay)
+  // and the capability descriptor (readAgentActivityPublishingActive below).
+  void value;
+  return false;
 }
 
 /**
